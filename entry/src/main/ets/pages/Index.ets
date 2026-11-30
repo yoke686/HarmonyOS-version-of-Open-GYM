@@ -1,8 +1,11 @@
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
+import { promptAction } from '@kit.ArkUI';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
+import { picker, fileIo } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 
 const HOST: string = 'https://appassets.local';
 const TAG: string = 'OpenGymTimer';
@@ -190,12 +193,57 @@ class RestNotifier {
   }
 }
 
+class FileSaver {
+  private ctx: common.UIAbilityContext | null = null;
+
+  attach(ctx: common.UIAbilityContext): void {
+    this.ctx = ctx;
+  }
+
+  // 网页导出的 blob 内容以 base64 传进来，弹系统文件选择器让用户选保存位置
+  save(name: string, base64: string): void {
+    if (this.ctx === null) {
+      hilog.warn(0x0000, TAG, 'save: no ctx');
+      return;
+    }
+    try {
+      const helper = new util.Base64Helper();
+      const bytes: Uint8Array = helper.decodeSync(base64);
+      const opts = new picker.DocumentSaveOptions();
+      opts.newFileNames = [name];
+      const docPicker = new picker.DocumentViewPicker(this.ctx);
+      docPicker.save(opts).then((uris: string[]) => {
+        if (uris.length === 0) {
+          return;
+        }
+        const uri: string = uris[0];
+        try {
+          const file = fileIo.openSync(uri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+          fileIo.writeSync(file.fd, bytes.buffer as ArrayBuffer);
+          fileIo.closeSync(file);
+          hilog.info(0x0000, TAG, 'saved file: %{public}s bytes=%{public}d', name, bytes.length);
+          promptAction.showToast({ message: '已保存：' + name });
+        } catch (e) {
+          hilog.warn(0x0000, TAG, 'write fail: %{public}s', JSON.stringify(e) ?? '');
+          promptAction.showToast({ message: '保存失败' });
+        }
+      }).catch((e: Error) => {
+        hilog.warn(0x0000, TAG, 'picker fail: %{public}s', e.message ?? '');
+      });
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'save err: %{public}s', JSON.stringify(e) ?? '');
+      promptAction.showToast({ message: '保存失败' });
+    }
+  }
+}
+
 @Entry
 @Component
 struct Index {
   controller: webview.WebviewController = new webview.WebviewController();
   private ctx: common.UIAbilityContext | null = null;
   private notifier: RestNotifier = new RestNotifier();
+  private saver: FileSaver = new FileSaver();
   private proxyLoaded: boolean = false;
 
   aboutToAppear(): void {
@@ -302,6 +350,9 @@ struct Index {
     this.controller.runJavaScript(poll);
     const vis: string = `(()=>{if(window.__harmonyVis)return;window.__harmonyVis=true;document.addEventListener('visibilitychange',()=>{const vids=document.querySelectorAll('video');if(document.hidden){vids.forEach(v=>{try{v.pause();}catch(e){}});}else{vids.forEach(v=>{try{if(v.classList.contains('catvid')&&v.paused)v.play();}catch(e){}});}});})();`;
     this.controller.runJavaScript(vis);
+    // 拦截 <a download> 点击：把 blob 读成 base64 交给原生保存到用户选的位置
+    const dl: string = `(()=>{if(window.__harmonyDl)return;window.__harmonyDl=true;const orig=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){try{if(this.download&&this.href&&this.href.indexOf('blob:')===0&&window.nativeSave){const a=this;fetch(a.href).then(r=>r.arrayBuffer()).then(buf=>{const bytes=new Uint8Array(buf);let s='';const CH=8192;for(let i=0;i<bytes.length;i+=CH){s+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));}window.nativeSave.save(a.download||'backup.json',btoa(s));}).catch(e=>{});return;}}catch(e){}return orig.apply(this,arguments);};})();`;
+    this.controller.runJavaScript(dl);
   }
 
   build() {
@@ -319,8 +370,10 @@ struct Index {
           this.ctx = getContext(this) as common.UIAbilityContext;
           if (this.ctx !== null) {
             this.notifier.attach(this.ctx);
+            this.saver.attach(this.ctx);
             try {
               this.controller.registerJavaScriptProxy(this.notifier, 'nativeTimer', ['sync', 'clear']);
+              this.controller.registerJavaScriptProxy(this.saver, 'nativeSave', ['save']);
             } catch (e) {
               hilog.warn(0x0000, TAG, 'register proxy fail: %{public}s', JSON.stringify(e) ?? '');
             }
