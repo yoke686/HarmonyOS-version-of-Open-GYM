@@ -206,21 +206,28 @@ class FileSaver {
       hilog.warn(0x0000, TAG, 'save: no ctx');
       return;
     }
+    this.saveFile(this.ctx, name, base64);
+  }
+
+  private async saveFile(ctx: common.UIAbilityContext, name: string, base64: string): Promise<void> {
     try {
-      const helper = new util.Base64Helper();
-      const bytes: Uint8Array = helper.decodeSync(base64);
-      const opts = new picker.DocumentSaveOptions();
+      const helper: util.Base64Helper = new util.Base64Helper();
+      const bytes: Uint8Array = await helper.decode(base64);
+      const opts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
       opts.newFileNames = [name];
-      const docPicker = new picker.DocumentViewPicker(this.ctx);
-      docPicker.save(opts).then((uris: string[]) => {
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      await docPicker.save(opts).then(async (uris: string[]): Promise<void> => {
         if (uris.length === 0) {
           return;
         }
         const uri: string = uris[0];
         try {
-          const file = fileIo.openSync(uri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-          fileIo.writeSync(file.fd, bytes.buffer as ArrayBuffer);
-          fileIo.closeSync(file);
+          const file: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+          try {
+            await fileIo.write(file.fd, bytes.buffer as ArrayBuffer);
+          } finally {
+            await fileIo.close(file);
+          }
           hilog.info(0x0000, TAG, 'saved file: %{public}s bytes=%{public}d', name, bytes.length);
           promptAction.showToast({ message: '已保存：' + name });
         } catch (e) {
